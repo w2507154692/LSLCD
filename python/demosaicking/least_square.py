@@ -13,6 +13,7 @@ def least_square(
     cfa: dict,
     Nfilt: int = 21,
     progress_desc: str = "Training",
+    show_progress: bool = True,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     MS = 96
     MS2 = MS * MS
@@ -35,14 +36,19 @@ def least_square(
     ATfC2m = [np.zeros((NT,), dtype=np.complex128) for _ in range(noRedudant2)]
     ATA = np.zeros((NT, NT), dtype=np.float64)
 
-    progress_bar = tqdm(
-        enumerate(train_img, start=1),
-        total=len(train_img),
-        desc=progress_desc,
-        leave=False,
-    )
+    if show_progress:
+        progress_bar = tqdm(
+            enumerate(train_img, start=1),
+            total=len(train_img),
+            desc=progress_desc,
+            leave=False,
+        )
+    else:
+        progress_bar = enumerate(train_img, start=1)
+
     for train_index, img in progress_bar:
-        progress_bar.set_postfix(train=f"{train_index}/{len(train_img)}")
+        if show_progress:
+            progress_bar.set_postfix(train=f"{train_index}/{len(train_img)}")
         img = img.astype(np.float64)
         img_mosaicked = mosaick(img, pcfa)
         _, C1, C2 = multiplex(img, M)
