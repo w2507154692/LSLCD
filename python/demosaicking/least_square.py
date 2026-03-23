@@ -94,6 +94,6 @@ def least_square(
     hC1_1D = [np.linalg.lstsq(ATA, target, rcond=None)[0] for target in ATfC1m]
     hC2_1D = [np.linalg.lstsq(ATA, target, rcond=None)[0] for target in ATfC2m]
 
-    hC1 = [np.reshape(item, (Nfilt, Nfilt), order="F").T for item in hC1_1D]
-    hC2 = [np.reshape(item, (Nfilt, Nfilt), order="F").T for item in hC2_1D]
+    hC1 = [np.conj(np.reshape(item, (Nfilt, Nfilt), order="F").T) for item in hC1_1D]
+    hC2 = [np.conj(np.reshape(item, (Nfilt, Nfilt), order="F").T) for item in hC2_1D]
     return hC1, hC2
