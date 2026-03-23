@@ -1,6 +1,6 @@
 % This file is for the CFAs that contain ony two different chromas
 clear; clc; close all;
-cfa_name = 'ours'; % cfa name: 'bayer', 'honda', 'wang', 'circ4'
+cfa_name = 'circ4'; % cfa name: 'bayer', 'honda', 'wang', 'circ4'
 dataset_name = 'kodak';% chose dataset: 'kodak' or 'low_light'
 %% Do not change the following codes
 cfa_folder = 'CFAs';% folder of cfas
