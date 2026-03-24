@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from matplotlib import pyplot as plt
 
-from cfa_struct3 import cfa_struct3
+from cfa_struct import cfa_struct
 from common import save_cfa_by_name
 
 
@@ -87,7 +87,7 @@ def main() -> dict:
     plt.imshow(pcfa)
     plt.axis("off")
 
-    cfa = cfa_struct3(M, pcfa, FS)
+    cfa = cfa_struct(M, pcfa, FS)
     save_cfa_by_name(cfa_name, cfa)
     return cfa
 

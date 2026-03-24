@@ -20,6 +20,13 @@ def cfa_struct(M: np.ndarray, pcfa: np.ndarray, FS: dict) -> dict:
         "pcfa": np.asarray(pcfa),
     }
 
-    cfa["C1_loc"], cfa["C1_isconj"], cfa["C1_coeff"] = _extract_frequency_component(FS, 2, r, c)
-    cfa["C2_loc"], cfa["C2_isconj"], cfa["C2_coeff"] = _extract_frequency_component(FS, 3, r, c)
+    max_target = int(np.max(FS["T"]))
+    for target in range(2, max_target + 1):
+        loc, isconj, coeff = _extract_frequency_component(FS, target, r, c)
+        if loc.size == 0:
+            continue
+        chroma_index = target - 1
+        cfa[f"C{chroma_index}_loc"] = loc
+        cfa[f"C{chroma_index}_isconj"] = isconj
+        cfa[f"C{chroma_index}_coeff"] = coeff
     return cfa

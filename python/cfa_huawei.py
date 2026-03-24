@@ -24,10 +24,10 @@ def main() -> dict:
     cfa = {"M": M, "pcfa": pcfa, "FS": FS}
     enable_save = False
     if enable_save:
-        from cfa_struct3 import cfa_struct3
+        from cfa_struct import cfa_struct
         from common import save_cfa_by_name
 
-        save_cfa_by_name("huawei", cfa_struct3(M, pcfa, FS))
+        save_cfa_by_name("huawei", cfa_struct(M, pcfa, FS))
     return cfa
 
 
