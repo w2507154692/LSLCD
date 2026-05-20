@@ -1,6 +1,6 @@
 % 该脚本用于处理包含三种色度分量的 CFA 模式
 clear; clc; close all;
-cfa_name = 'ours3'; % CFA 名称，可选如 kumar 或 compton
+cfa_name = 'cfa_A'; % CFA 名称，可选如 kumar 或 compton
 dataset_name = 'kodak';% 数据集名称，可选 kodak 或 low_light
 %% 以下为通用流程配置参数
 cfa_folder = 'CFAs';% 存放 CFA 模板文件的文件夹

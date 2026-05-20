@@ -1,4 +1,4 @@
-function demo_CFA2Freq_huawei()
+function demo_CFA2Freq_ours()
 % 将 Huawei CFA 空间排列转换为对应的频域结构表示
 clear,clc;
 C_R = [1/3, 1, 1/3, 0, 1/3, 0, 1/3, 0

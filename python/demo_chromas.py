@@ -7,13 +7,17 @@ from matplotlib import pyplot as plt
 from tqdm.auto import tqdm
 
 from common import RESULTS_DIR, ensure_dir, load_cfa_by_name, write_image
-from generic_pipeline import compute_cpsnr, dataset_file_name, demosaick, infer_chroma_count, least_square, load_dataset, mosaick
+from generic_pipeline import compute_cpsnr, demosaick, infer_chroma_count, least_square, load_dataset, mosaick
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cfa_name", default="ours")
-    parser.add_argument("--dataset_name", choices=("kodak", "low_light"), default="kodak")
+    parser.add_argument(
+        "--dataset_name",
+        choices=("kodak", "low_light", "cave_lowlight", "cave_extreme_lowlight", "cave_normal"),
+        default="kodak",
+    )
     return parser.parse_args()
 
 
@@ -37,25 +41,25 @@ def main() -> np.ndarray:
     plt.title(f"{cfa_name}:{norm2_invM:g}")
     plt.axis("off")
 
-    img_gt = load_dataset(dataset_name)
+    dataset = load_dataset(dataset_name)
 
-    cpsnr = np.zeros((len(img_gt) + 1,), dtype=np.float64)
+    cpsnr = np.zeros((len(dataset) + 1,), dtype=np.float64)
     log_lines: list[str] = []
-    outer_progress = tqdm(range(len(img_gt)), desc="Testing images")
+    outer_progress = tqdm(range(len(dataset)), desc="Testing images")
     for i_img in outer_progress:
-        outer_progress.set_description(f"Testing image {i_img + 1}/{len(img_gt)}")
-        print(f"Running test image {i_img + 1}/{len(img_gt)}")
-        this_train = img_gt[:i_img] + img_gt[i_img + 1 :]
+        outer_progress.set_description(f"Testing image {i_img + 1}/{len(dataset)}")
+        print(f"Running test image {i_img + 1}/{len(dataset)}")
+        this_train = dataset.samples[:i_img] + dataset.samples[i_img + 1 :]
         trained = least_square(this_train, cfa, progress_desc=f"Train for test image {i_img + 1}")
 
-        this_gt = img_gt[i_img]
-        img_mosaicked = mosaick(this_gt, cfa["pcfa"])
+        this_sample = dataset[i_img]
+        img_mosaicked = mosaick(this_sample.input_image, cfa["pcfa"])
         this_estimated = demosaick(img_mosaicked, cfa, *trained)
 
-        cpsnr[i_img] = compute_cpsnr(this_estimated, this_gt, bounder_size)
+        cpsnr[i_img] = compute_cpsnr(this_estimated, this_sample.original_image, bounder_size)
         print(f"{i_img + 1}:cpsnr={cpsnr[i_img]:g}")
         log_lines.append(f"{i_img + 1}:cpsnr={cpsnr[i_img]:g}")
-        write_image(output_folder / dataset_file_name(dataset_name, i_img + 1), this_estimated)
+        write_image(output_folder / dataset.output_file_name(i_img), this_estimated)
 
         outer_progress.set_postfix(cpsnr=f"{cpsnr[i_img]:.4f}")
 

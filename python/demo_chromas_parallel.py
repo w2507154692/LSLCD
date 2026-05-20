@@ -18,7 +18,7 @@ import numpy as np
 from tqdm.auto import tqdm
 
 from common import ROOT, RESULTS_DIR, ensure_dir, load_cfa_by_name, write_image
-from generic_pipeline import compute_cpsnr, dataset_file_name, demosaick, infer_chroma_count, least_square, load_dataset, mosaick
+from generic_pipeline import compute_cpsnr, demosaick, infer_chroma_count, least_square, load_dataset, mosaick
 
 
 WORKER_CONTEXT: dict[str, Any] = {}
@@ -28,7 +28,11 @@ STATUS_QUEUE: Any = None
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cfa_name", default="ours")
-    parser.add_argument("--dataset_name", choices=("kodak", "low_light"), default="kodak")
+    parser.add_argument(
+        "--dataset_name",
+        choices=("kodak", "low_light", "cave_lowlight", "cave_extreme_lowlight", "cave_normal"),
+        default="kodak",
+    )
     parser.add_argument("--workers", type=int, default=None)
     return parser.parse_args()
 
@@ -43,7 +47,7 @@ def init_worker_context(
     global STATUS_QUEUE
 
     cfa = load_cfa_by_name(cfa_name)
-    img_gt = load_dataset(dataset_name)
+    dataset = load_dataset(dataset_name)
     STATUS_QUEUE = status_queue
     WORKER_CONTEXT.clear()
     WORKER_CONTEXT.update(
@@ -53,24 +57,24 @@ def init_worker_context(
             "bounder_size": bounder_size,
             "output_folder": Path(output_folder),
             "cfa": cfa,
-            "img_gt": img_gt,
+            "dataset": dataset,
         }
     )
     if STATUS_QUEUE is not None:
-        STATUS_QUEUE.put(("worker_ready", os.getpid(), len(img_gt), infer_chroma_count(cfa)))
+        STATUS_QUEUE.put(("worker_ready", os.getpid(), len(dataset), infer_chroma_count(cfa)))
 
 
 def process_single_image(i_img: int) -> tuple[int, float]:
     cfa = WORKER_CONTEXT["cfa"]
-    img_gt = WORKER_CONTEXT["img_gt"]
+    dataset = WORKER_CONTEXT["dataset"]
     dataset_name = WORKER_CONTEXT["dataset_name"]
     bounder_size = WORKER_CONTEXT["bounder_size"]
     output_folder = WORKER_CONTEXT["output_folder"]
 
     if STATUS_QUEUE is not None:
-        STATUS_QUEUE.put(("image_start", os.getpid(), i_img + 1, len(img_gt)))
+        STATUS_QUEUE.put(("image_start", os.getpid(), i_img + 1, len(dataset)))
 
-    this_train = img_gt[:i_img] + img_gt[i_img + 1 :]
+    this_train = dataset.samples[:i_img] + dataset.samples[i_img + 1 :]
     trained = least_square(
         this_train,
         cfa,
@@ -78,12 +82,12 @@ def process_single_image(i_img: int) -> tuple[int, float]:
         show_progress=False,
     )
 
-    this_gt = img_gt[i_img]
-    img_mosaicked = mosaick(this_gt, cfa["pcfa"])
+    this_sample = dataset[i_img]
+    img_mosaicked = mosaick(this_sample.input_image, cfa["pcfa"])
     this_estimated = demosaick(img_mosaicked, cfa, *trained)
-    cpsnr = float(compute_cpsnr(this_estimated, this_gt, bounder_size))
+    cpsnr = float(compute_cpsnr(this_estimated, this_sample.original_image, bounder_size))
 
-    write_image(output_folder / dataset_file_name(dataset_name, i_img + 1), this_estimated)
+    write_image(output_folder / dataset.output_file_name(i_img), this_estimated)
 
     if STATUS_QUEUE is not None:
         STATUS_QUEUE.put(("image_done", os.getpid(), i_img + 1, cpsnr))
@@ -149,26 +153,26 @@ def run_parallel(
 
 def run_sequential(
     cfa: dict[str, np.ndarray],
-    img_gt: list[np.ndarray],
+    dataset,
     dataset_name: str,
     bounder_size: int,
     output_folder: Path,
 ) -> np.ndarray:
-    cpsnr = np.zeros((len(img_gt) + 1,), dtype=np.float64)
-    outer_progress = tqdm(range(len(img_gt)), desc="Testing images")
+    cpsnr = np.zeros((len(dataset) + 1,), dtype=np.float64)
+    outer_progress = tqdm(range(len(dataset)), desc="Testing images")
     for i_img in outer_progress:
-        outer_progress.set_description(f"Testing image {i_img + 1}/{len(img_gt)}")
-        print(f"Running test image {i_img + 1}/{len(img_gt)}")
-        this_train = img_gt[:i_img] + img_gt[i_img + 1 :]
+        outer_progress.set_description(f"Testing image {i_img + 1}/{len(dataset)}")
+        print(f"Running test image {i_img + 1}/{len(dataset)}")
+        this_train = dataset.samples[:i_img] + dataset.samples[i_img + 1 :]
         trained = least_square(this_train, cfa, progress_desc=f"Train for test image {i_img + 1}")
 
-        this_gt = img_gt[i_img]
-        img_mosaicked = mosaick(this_gt, cfa["pcfa"])
+        this_sample = dataset[i_img]
+        img_mosaicked = mosaick(this_sample.input_image, cfa["pcfa"])
         this_estimated = demosaick(img_mosaicked, cfa, *trained)
 
-        cpsnr[i_img] = compute_cpsnr(this_estimated, this_gt, bounder_size)
+        cpsnr[i_img] = compute_cpsnr(this_estimated, this_sample.original_image, bounder_size)
         print(f"{i_img + 1}:cpsnr={cpsnr[i_img]:g}")
-        write_image(output_folder / dataset_file_name(dataset_name, i_img + 1), this_estimated)
+        write_image(output_folder / dataset.output_file_name(i_img), this_estimated)
 
         outer_progress.set_postfix(cpsnr=f"{cpsnr[i_img]:.4f}")
     return cpsnr
@@ -190,8 +194,8 @@ def main() -> np.ndarray:
     norm2_invM = np.linalg.norm(np.linalg.pinv(cfa["M"]), 2)
     print(f"{cfa_name} CFA: chromas={chroma_count}, ||M^{{-1}}||_2 = {norm2_invM:g}")
 
-    img_gt = load_dataset(dataset_name)
-    print(f"Dataset: {dataset_name}, image_count={len(img_gt)}")
+    dataset = load_dataset(dataset_name)
+    print(f"Dataset: {dataset_name}, image_count={len(dataset)}")
 
     if workers > 1:
         print(f"Running with {workers} worker processes.")
@@ -201,13 +205,13 @@ def main() -> np.ndarray:
             dataset_name=dataset_name,
             bounder_size=bounder_size,
             output_folder=output_folder,
-            image_count=len(img_gt),
+            image_count=len(dataset),
         )
     else:
         print("Running sequentially with 1 worker.")
-        cpsnr = run_sequential(cfa, img_gt, dataset_name, bounder_size, output_folder)
+        cpsnr = run_sequential(cfa, dataset, dataset_name, bounder_size, output_folder)
 
-    log_lines = [f"{i_img + 1}:cpsnr={cpsnr[i_img]:g}" for i_img in range(len(img_gt))]
+    log_lines = [f"{i_img + 1}:cpsnr={cpsnr[i_img]:g}" for i_img in range(len(dataset))]
     cpsnr[-1] = np.mean(cpsnr[:-1])
     avg_message = f"Avg. CPSNR of {cfa_name} CFA on the {dataset_name} dataset:{cpsnr[-1]:g}!"
     print(avg_message)

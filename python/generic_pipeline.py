@@ -1,13 +1,40 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy.io import loadmat
 from scipy.signal import convolve2d
 from tqdm.auto import tqdm
 
 from common import ROOT, matlab_uint8, read_image_rgb
+
+
+CAVE_RGBW_MAX_VALUE = 1023.0
+
+
+@dataclass(frozen=True)
+class DatasetSample:
+    name: str
+    original_image: np.ndarray
+    input_image: np.ndarray
+
+
+class ImageDataset:
+    def __init__(self, dataset_name: str, samples: list[DatasetSample]) -> None:
+        self.dataset_name = dataset_name
+        self.samples = samples
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, index: int) -> DatasetSample:
+        return self.samples[index]
+
+    def output_file_name(self, index: int) -> str:
+        return self.samples[index].name
 
 
 def _chroma_indices(cfa: dict) -> list[int]:
@@ -41,10 +68,41 @@ def dataset_file_name(dataset_name: str, index: int) -> str:
         return f"kodim{index:02d}.png"
     if dataset_name == "low_light":
         return f"low{index:02d}.png"
+    if dataset_name in {"cave_lowlight", "cave_extreme_lowlight", "cave_normal"}:
+        raise ValueError(f"Use dataset.output_file_name() for scene-based dataset: {dataset_name}")
     raise ValueError(f"Unsupported dataset: {dataset_name}")
 
 
-def load_dataset(dataset_name: str) -> list[np.ndarray]:
+def _convert_to_uint8_image(image: np.ndarray, source_max_value: float | None = None) -> np.ndarray:
+    image = np.asarray(image)
+    if image.ndim not in (2, 3):
+        raise ValueError(f"Unsupported image dimensions: {image.shape}")
+
+    image = image.astype(np.float64)
+    if source_max_value is not None:
+        if source_max_value <= 0:
+            raise ValueError(f"source_max_value must be positive, got {source_max_value}")
+        scaled = image * (255.0 / source_max_value)
+    elif np.max(image) <= 1.0:
+        scaled = image * 255.0
+    elif np.max(image) <= 255.0:
+        scaled = image
+    else:
+        scaled = image * (255.0 / CAVE_RGBW_MAX_VALUE)
+    return matlab_uint8(scaled)
+
+
+def _load_cave_rgbw_mat(path: Path) -> np.ndarray:
+    data = loadmat(path)
+    if "rgbw" not in data:
+        raise KeyError(f"Missing rgbw field in {path}")
+    image = np.asarray(data["rgbw"])
+    if image.ndim != 3 or image.shape[2] != 4:
+        raise ValueError(f"Expected H x W x 4 rgbw image in {path}, got {image.shape}")
+    return image
+
+
+def _build_generic_dataset(dataset_name: str) -> ImageDataset:
     if dataset_name == "kodak":
         dataset_dir = ROOT / "dataset" / "kodak"
         image_count = 24
@@ -53,7 +111,63 @@ def load_dataset(dataset_name: str) -> list[np.ndarray]:
         image_count = 10
     else:
         raise ValueError(f"Unsupported dataset: {dataset_name}")
-    return [read_image_rgb(dataset_dir / dataset_file_name(dataset_name, index)) for index in range(1, image_count + 1)]
+
+    samples = []
+    for index in range(1, image_count + 1):
+        file_name = dataset_file_name(dataset_name, index)
+        image = read_image_rgb(dataset_dir / file_name)
+        samples.append(DatasetSample(name=file_name, original_image=image, input_image=image))
+    return ImageDataset(dataset_name, samples)
+
+
+def _build_cave_dataset(dataset_name: str) -> ImageDataset:
+    if dataset_name == "cave_lowlight":
+        original_dir = ROOT.parent / "CAVE_D65_Lowlight_Raw"
+        input_dir = ROOT.parent / "CAVE_D65_Lowlight"
+    elif dataset_name == "cave_extreme_lowlight":
+        original_dir = ROOT.parent / "CAVE_D65_Extreme_Lowlight_Raw"
+        input_dir = ROOT.parent / "CAVE_D65_Extreme_Lowlight"
+    elif dataset_name == "cave_normal":
+        original_dir = ROOT.parent / "CAVE_D65_Raw"
+        input_dir = ROOT.parent / "CAVE_D65_Raw"
+    else:
+        raise ValueError(f"Unsupported CAVE dataset: {dataset_name}")
+
+    original_files = sorted(original_dir.glob("*.mat"))
+    if not original_files:
+        raise ValueError(f"No CAVE reference mat files found in {original_dir}")
+
+    samples = []
+    for original_path in original_files:
+        input_path = input_dir / original_path.name
+        if not input_path.exists():
+            raise FileNotFoundError(f"Missing input mat file for scene {original_path.name}: {input_path}")
+
+        original_rgbw = _load_cave_rgbw_mat(original_path)
+        input_rgbw = _load_cave_rgbw_mat(input_path)
+        original_image = _convert_to_uint8_image(original_rgbw[:, :, :3], source_max_value=CAVE_RGBW_MAX_VALUE)
+        if dataset_name == "cave_normal":
+            input_image = _convert_to_uint8_image(input_rgbw[:, :, :3], source_max_value=CAVE_RGBW_MAX_VALUE)
+        else:
+            input_rgb = _convert_to_uint8_image(input_rgbw[:, :, :3], source_max_value=CAVE_RGBW_MAX_VALUE)
+            input_w = _convert_to_uint8_image(input_rgbw[:, :, 3], source_max_value=CAVE_RGBW_MAX_VALUE)
+            input_image = np.dstack((input_rgb, input_w))
+        samples.append(
+            DatasetSample(
+                name=f"{original_path.stem}.png",
+                original_image=original_image,
+                input_image=input_image,
+            )
+        )
+    return ImageDataset(dataset_name, samples)
+
+
+def load_dataset(dataset_name: str) -> ImageDataset:
+    if dataset_name in {"kodak", "low_light"}:
+        return _build_generic_dataset(dataset_name)
+    if dataset_name in {"cave_lowlight", "cave_extreme_lowlight", "cave_normal"}:
+        return _build_cave_dataset(dataset_name)
+    raise ValueError(f"Unsupported dataset: {dataset_name}")
 
 
 def compute_cpsnr(I: np.ndarray, Igt: np.ndarray, bounder: int) -> float:
@@ -73,12 +187,20 @@ def compute_cpsnr(I: np.ndarray, Igt: np.ndarray, bounder: int) -> float:
 
 def mosaick(img: np.ndarray, pcfa: np.ndarray) -> np.ndarray:
     r, c, _ = pcfa.shape
+    if img.ndim != 3 or img.shape[2] not in (3, 4):
+        raise ValueError(f"Expected H x W x 3 or H x W x 4 image for mosaicking, got {img.shape}")
+
     rr, cc, _ = img.shape
     r_ceil = int(np.ceil(rr / r))
     c_ceil = int(np.ceil(cc / c))
     cfa = np.tile(pcfa, (r_ceil, c_ceil, 1))
     cfa = cfa[:rr, :cc, :]
-    return np.sum(img.astype(np.float64) * cfa, axis=2)
+
+    mosaicked = np.sum(img[:, :, :3].astype(np.float64) * cfa, axis=2)
+    if img.shape[2] == 4:
+        w_mask = np.all(np.isclose(cfa, 1.0 / 3.0), axis=2)
+        mosaicked[w_mask] = img[:, :, 3].astype(np.float64)[w_mask]
+    return mosaicked
 
 
 def _coeff_modulated(dx: float, dy: float, X: np.ndarray, Y: np.ndarray) -> np.ndarray:
@@ -117,7 +239,7 @@ def demultiplex(components: list[np.ndarray], M: np.ndarray) -> np.ndarray:
 
 
 def least_square(
-    train_img: list[np.ndarray],
+    train_img: list[DatasetSample],
     cfa: dict,
     Nfilt: int = 21,
     progress_desc: str = "Training",
@@ -132,7 +254,10 @@ def least_square(
     pcfa = cfa["pcfa"]
     M = cfa["M"]
     specs = _chroma_specs(cfa)
-    m, n, _ = train_img[0].shape
+    if not train_img:
+        raise ValueError("Training set cannot be empty.")
+
+    m, n, _ = train_img[0].original_image.shape
     NBLK1 = int(np.fix((m - 2 * frame) / MS))
     NBLK2 = int(np.fix((n - 2 * frame) / MS))
     modulation_bank = [modulation_functions(m, n, locations) for locations, _, _ in specs]
@@ -150,12 +275,14 @@ def least_square(
     else:
         progress_bar = enumerate(train_img, start=1)
 
-    for train_index, img in progress_bar:
+    for train_index, sample in progress_bar:
         if show_progress:
             progress_bar.set_postfix(train=f"{train_index}/{len(train_img)}")
-        img = img.astype(np.float64)
-        img_mosaicked = mosaick(img, pcfa)
-        components = multiplex(img, M)
+
+        original_image = sample.original_image.astype(np.float64)
+        input_image = sample.input_image.astype(np.float64)
+        img_mosaicked = mosaick(input_image, pcfa)
+        components = multiplex(original_image, M)
         chroma_components = components[1:]
 
         chroma_modulated_sets: list[list[np.ndarray]] = []
